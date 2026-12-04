@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { submitFollowUp } from '../api.js'
+import { useJoeyChat } from '../chat/context.js'
 
 export default function FollowUp({ employeeId, mood }) {
   const [step, setStep] = useState('prompt') // prompt | choose | done
@@ -7,6 +8,7 @@ export default function FollowUp({ employeeId, mood }) {
   const [shared, setShared] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState(false)
+  const chat = useJoeyChat()
 
   function finish(doneMessage) {
     setMessage(doneMessage)
@@ -87,7 +89,12 @@ export default function FollowUp({ employeeId, mood }) {
         <>
           <h2>It’s your call</h2>
           <div className="choices two">
-            <button onClick={() => send('conversation', { with: 'bot' }, 'Connecting you to Joey… (bot chat coming soon)')}>
+            <button onClick={() => {
+              // The chat works on its own, so open it right away and record the choice in the background.
+              chat.start()
+              submitFollowUp(employeeId, 'conversation', { with: 'bot' }).catch(() => {})
+              finish('Joey is ready in the chat on the left.')
+            }}>
               <strong>A bot</strong>
               <span>private · instant · any time</span>
             </button>

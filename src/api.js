@@ -59,6 +59,41 @@ export function submitFollowUp(employeeId, kind, data = {}) {
   return http('/followups', { method: 'POST', body: JSON.stringify({ employeeId, kind, ...data }) })
 }
 
+// ---- Joey chat ----
+// Returns { conversationId, reply, action }. action is 'reply' | 'clarify' | 'offer_human' | 'escalate' | 'connect_human'.
+// On failure it throws an Error whose .reply (if any) is a message Joey can show; nothing was saved, so the employee can resend.
+const MOCK_JOEY_REPLIES = [
+  "That sounds like a lot to carry into the day. What's been the hardest part so far?",
+  'Thanks for telling me. Is this mostly about workload, or something else going on?',
+  'That makes sense. What is one small thing that would make the next hour a bit easier?',
+]
+let mockJoeyTurn = 0
+
+export async function sendJoeyMessage(employeeId, message, conversationId = null) {
+  if (USE_MOCK) {
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    if (/\b(human|person|someone from hr)\b/i.test(message)) {
+      return { conversationId: 'mock', action: 'offer_human', reply: 'Would you like me to connect you with someone from HR?' }
+    }
+    const reply = MOCK_JOEY_REPLIES[mockJoeyTurn++ % MOCK_JOEY_REPLIES.length]
+    return { conversationId: 'mock', action: 'reply', reply }
+  }
+
+  const res = await fetch('/api/agent/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ employeeId, message, conversationId }),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new Error(body.error || `API ${res.status}`)
+    err.status = res.status
+    err.reply = body.reply ?? null
+    throw err
+  }
+  return body
+}
+
 export function getMe() {
   if (USE_MOCK) {
     const role = localStorage.getItem('joey-mock-role') || 'employee'

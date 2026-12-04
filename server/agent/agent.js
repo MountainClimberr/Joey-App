@@ -119,9 +119,8 @@ export async function reply({ history = [], message, employee = {}, pending = nu
 
   let text
   try {
-    const complete = await loadComplete(deps)
     text = await complete(messages)
-  } catch (err) {
+  } catch {
     return result(REPLIES.modelError, 'error', safety)
   }
 

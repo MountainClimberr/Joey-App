@@ -34,6 +34,13 @@
 .bubble { max-width: 88%; padding: 11px 14px; border-radius: 18px; font-size: 0.95rem; line-height: 1.45; }
 .bubble.joey-msg { align-self: flex-start; background: rgba(255, 255, 255, 0.12); border-bottom-left-radius: 6px; }
 .bubble.user-msg { align-self: flex-end; background: #fff; color: var(--ink); border-bottom-right-radius: 6px; }
+.bubble.joey-msg.is-error { background: rgba(255, 196, 140, 0.16); }
+.bubble.typing { display: flex; gap: 5px; padding: 14px 16px; }
+.bubble.typing i { width: 7px; height: 7px; border-radius: 50%; background: #cfe9ee; animation: joey-typing 1.2s infinite ease-in-out; }
+.bubble.typing i:nth-child(2) { animation-delay: 0.15s; }
+.bubble.typing i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes joey-typing { 0%, 60%, 100% { opacity: 0.35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .bubble.typing i { animation: none; } }
 .joey-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .joey-chips button { border: 1px solid rgba(255, 255, 255, 0.28); background: transparent; color: #eaf6f8; padding: 7px 13px; border-radius: 999px; font-size: 0.85rem; }
 .joey-chips button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }

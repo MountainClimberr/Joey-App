@@ -1,7 +1,7 @@
 export const MOODS = ['uncomfortable', 'neutral', 'comfortable']
 
-// Moods have no color of their own. The faces (frown / flat / smile) carry the meaning,
-// so every mood uses the same soft neutral for faces, cards, borders and hover glows.
+// Moods have no color of their own. The thumbs (down / sideways / up) carry the meaning,
+// so every mood uses the same soft neutral for icons, cards, borders and hover glows.
 const NEUTRAL = '#b8cdd1'
 
 export const MOOD_COLORS = {

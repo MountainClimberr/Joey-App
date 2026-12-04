@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 function JoeyMark() {
   return (
@@ -37,21 +37,33 @@ const CHIPS = {
 }
 
 /**
- * Left-hand Joey chat panel (UI shell).
- *
- * TODO: wire this up.
- *  - messages: [{ id, from: 'joey' | 'user', text }]  (omit to show the greeting)
+ * Left-hand Joey chat panel.
+ *  - messages: [{ id, from: 'joey' | 'user', text }], shown after the greeting
  *  - onSend(text): called on submit / chip click. If omitted, the input is disabled.
+ *  - sending: Joey is replying (shows a typing indicator, blocks a second send)
+ *  - lockedHint: placeholder while the chat is not open yet
  */
-export default function JoeyAi({ name, role, messages, onSend }) {
+export default function JoeyAi({ name, role, messages = [], onSend, sending = false, lockedHint }) {
   const [draft, setDraft] = useState('')
-  const log = messages ?? starterMessages(name, role)
+  const log = [...starterMessages(name, role), ...messages]
   const ready = typeof onSend === 'function'
+  const logRef = useRef(null)
+  const inputRef = useRef(null)
+
+  // Keep the newest message in view.
+  useEffect(() => {
+    logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: 'smooth' })
+  }, [messages.length, sending])
+
+  // Put the cursor in the box as soon as the chat opens.
+  useEffect(() => {
+    if (ready) inputRef.current?.focus()
+  }, [ready])
 
   function submit(e) {
     e.preventDefault()
     const text = draft.trim()
-    if (!text || !ready) return
+    if (!text || !ready || sending) return
     onSend(text)
     setDraft('')
   }
@@ -62,33 +74,39 @@ export default function JoeyAi({ name, role, messages, onSend }) {
         <div className="joey-avatar"><JoeyMark /></div>
         <div>
           <strong>Joey</strong>
-          <span className="joey-status"><i /> {ready ? 'Here whenever you need' : 'Chat coming soon'}</span>
+          <span className="joey-status"><i /> {ready ? 'Here whenever you need' : role === 'hr' ? 'Chat coming soon' : 'Here whenever you need'}</span>
         </div>
       </header>
 
-      <div className="joey-log">
+      <div className="joey-log" ref={logRef} aria-live="polite">
         {log.map((m) => (
-          <div key={m.id} className={`bubble ${m.from === 'user' ? 'user-msg' : 'joey-msg'}`}>
+          <div key={m.id} className={`bubble ${m.from === 'user' ? 'user-msg' : 'joey-msg'}${m.error ? ' is-error' : ''}`}>
             {m.text}
           </div>
         ))}
+        {sending && (
+          <div className="bubble joey-msg typing" aria-label="Joey is typing">
+            <i /><i /><i />
+          </div>
+        )}
       </div>
 
       <div className="joey-chips">
         {(CHIPS[role] ?? CHIPS.employee).map((c) => (
-          <button key={c} disabled={!ready} onClick={() => onSend?.(c)}>{c}</button>
+          <button key={c} disabled={!ready || sending} onClick={() => onSend?.(c)}>{c}</button>
         ))}
       </div>
 
       <form className="joey-input" onSubmit={submit}>
         <input
+          ref={inputRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={ready ? 'Message Joey…' : 'Joey chat is coming soon'}
+          placeholder={ready ? 'Message Joey…' : (lockedHint ?? 'Joey chat is coming soon')}
           disabled={!ready}
           aria-label="Message Joey"
         />
-        <button type="submit" disabled={!ready || !draft.trim()} aria-label="Send">➤</button>
+        <button type="submit" disabled={!ready || sending || !draft.trim()} aria-label="Send">➤</button>
       </form>
 
       <p className="joey-foot">Joey is an AI assistant, not a substitute for professional help.</p>

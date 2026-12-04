@@ -2,8 +2,7 @@ import 'dotenv/config'
 import express from 'express'
 import pg from 'pg'
 import process from 'node:process'
-import { generateAgentResponse } from './agent/agent.js'
-import { filterEscalation } from './agent/filter.js'
+import { reply } from './agent/agent.js'
 import { calculateUncomfortableStreak } from './streak.js'
 
 const app = express()
@@ -12,7 +11,7 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 const validMoods = new Set(['comfortable', 'neutral', 'uncomfortable'])
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const maxAgentMessageLength = 4000
-const escalationReply = 'Thank you for telling me. This is important, and you deserve support from a person. If you are in immediate danger, contact local emergency services now. I have recorded an alert for your support team.'
+const humanConfirmation = 'Okay. Someone from HR has been told and will reach out to you soon.'
 
 app.use(express.json())
 
@@ -191,6 +190,8 @@ app.get('/api/checkins', async (request, response) => {
   }
 })
 
+// Joey chat. Marlon's agent (server/agent/agent.js) decides the reply and the safety action;
+// this route loads the context it needs, saves the exchange, and records alerts for HR.
 app.post('/api/agent/messages', async (request, response) => {
   const { employeeId, message, conversationId } = request.body ?? {}
   const text = typeof message === 'string' ? message.trim() : ''
@@ -202,100 +203,57 @@ app.post('/api/agent/messages', async (request, response) => {
     return
   }
 
-  // Classify safety signals before this message can be sent to the model.
-  const escalation = filterEscalation(text)
-  let client
   let activeConversationId
-  let firstName
-  let recentMoods
+  let employee
+  let pending
   let history
 
+  // 1. Find or start the conversation and load what the agent needs.
   try {
-    client = await pool.connect()
-    await client.query('BEGIN')
-
-    const { rows: employees } = await client.query(
+    const { rows: employees } = await pool.query(
       'SELECT id, display_name FROM employees WHERE id = $1',
       [employeeId],
     )
     if (!employees.length) {
-      await client.query('ROLLBACK')
       response.status(404).json({ error: 'Employee not found' })
       return
     }
-    firstName = employees[0].display_name?.trim().split(/\s+/)[0] || 'there'
 
-    // Continue only this employee's active bot chat; new chats require today's uncomfortable check-in.
     if (conversationId) {
-      const { rows: conversations } = await client.query(
-        `SELECT id FROM conversations
-         WHERE id = $1 AND employee_id = $2 AND channel = 'bot' AND status = 'active'
-         FOR UPDATE`,
+      const { rows } = await pool.query(
+        `SELECT id, agent_pending FROM conversations
+         WHERE id = $1 AND employee_id = $2 AND channel = 'bot' AND status = 'active'`,
         [conversationId, employeeId],
       )
-      if (!conversations.length) {
-        await client.query('ROLLBACK')
+      if (!rows.length) {
         response.status(404).json({ error: 'Active conversation not found' })
         return
       }
-      activeConversationId = conversations[0].id
+      activeConversationId = rows[0].id
+      pending = rows[0].agent_pending
     } else {
-      const { rows: checkIns } = await client.query(
+      // A new chat starts from today's uncomfortable check-in.
+      const { rows: checkIns } = await pool.query(
         `SELECT id FROM check_ins
          WHERE employee_id = $1 AND checked_in_on = CURRENT_DATE AND mood = 'uncomfortable'`,
         [employeeId],
       )
       if (!checkIns.length) {
-        await client.query('ROLLBACK')
         response.status(409).json({ error: 'An uncomfortable check-in is required to start a conversation' })
         return
       }
-      const { rows: conversations } = await client.query(
+      const { rows } = await pool.query(
         `INSERT INTO conversations (employee_id, check_in_id, channel, status)
          VALUES ($1, $2, 'bot', 'active')
          RETURNING id`,
         [employeeId, checkIns[0].id],
       )
-      activeConversationId = conversations[0].id
+      activeConversationId = rows[0].id
+      pending = null
     }
 
-    await client.query(
-      `INSERT INTO messages (conversation_id, sender_type, body)
-       VALUES ($1, 'employee', $2)`,
-      [activeConversationId, text],
-    )
-
-    // Escalations are recorded and answered locally; they never reach the LLM.
-    if (escalation.flagged) {
-      await client.query(
-        `INSERT INTO alerts (employee_id, conversation_id, alert_type, severity, details)
-         VALUES ($1, $2, 'message_escalation', $3, $4::jsonb)`,
-        [employeeId, activeConversationId, escalation.severity, JSON.stringify({
-          category: escalation.category,
-          reason: escalation.reason,
-        })],
-      )
-      await client.query(
-        `INSERT INTO messages (conversation_id, sender_type, body)
-         VALUES ($1, 'assistant', $2)`,
-        [activeConversationId, escalationReply],
-      )
-      await client.query(
-        'UPDATE conversations SET updated_at = now() WHERE id = $1',
-        [activeConversationId],
-      )
-      await client.query('COMMIT')
-      response.json({
-        conversationId: activeConversationId,
-        response: escalationReply,
-        escalation: { flagged: true, category: escalation.category, severity: escalation.severity },
-      })
-      return
-    }
-
-    // Send only recent mood context and a bounded conversation history to the agent.
     const [{ rows: moodRows }, { rows: messageRows }] = await Promise.all([
-      client.query(
+      pool.query(
         `SELECT mood FROM (
            SELECT mood, checked_in_on FROM check_ins
            WHERE employee_id = $1
@@ -303,59 +261,104 @@ app.post('/api/agent/messages', async (request, response) => {
          ) recent ORDER BY checked_in_on ASC`,
         [employeeId],
       ),
-      client.query(
+      // 40 messages covers the agent's 15-turn limit, so it can tell when to hand off to a person.
+      pool.query(
         `SELECT sender_type, body FROM (
            SELECT sender_type, body, created_at, id FROM messages
            WHERE conversation_id = $1
-           ORDER BY created_at DESC, id DESC LIMIT 20
+           ORDER BY created_at DESC, id DESC LIMIT 40
          ) recent ORDER BY created_at ASC, id ASC`,
         [activeConversationId],
       ),
     ])
-    recentMoods = moodRows.map((row) => row.mood)
+    employee = {
+      firstName: employees[0].display_name?.trim().split(/\s+/)[0] || 'there',
+      recentMoods: moodRows.map((row) => row.mood),
+    }
     history = messageRows.map((row) => ({
       role: row.sender_type === 'assistant' ? 'assistant' : 'user',
       content: row.body,
     }))
-    await client.query('COMMIT')
   } catch {
-    if (client) await client.query('ROLLBACK').catch(() => {})
-    response.status(500).json({ error: 'Could not save your message' })
-    return
-  } finally {
-    client?.release()
-  }
-
-  // Call the model after releasing the database client, then persist its reply.
-  let agentReply
-  try {
-    agentReply = await generateAgentResponse({ firstName, recentMoods, messages: history })
-    if (typeof agentReply !== 'string' || !agentReply.trim()) throw new Error('Empty agent response')
-    agentReply = agentReply.trim()
-  } catch {
-    response.status(502).json({ error: 'Joey could not respond right now', conversationId: activeConversationId })
+    response.status(500).json({ error: 'Could not load the conversation' })
     return
   }
 
+  // 2. Ask the agent. It runs the safety filter before the model is ever called.
+  let result
   try {
-    await pool.query(
+    result = await reply({ history, message: text, employee, pending })
+  } catch {
+    result = { action: 'error' }
+  }
+  if (result.action === 'error') {
+    // Nothing is saved, so the employee can simply send the message again.
+    response.status(502).json({
+      error: 'Joey could not respond right now',
+      conversationId: activeConversationId,
+      reply: result.text ?? null,
+    })
+    return
+  }
+
+  // The agent leaves this confirmation to us: it must only be shown once HR has really been told.
+  const replyText = result.action === 'connect_human' ? humanConfirmation : result.text
+
+  // 3. Save the exchange and any alert together.
+  const client = await pool.connect().catch(() => null)
+  if (!client) {
+    response.status(500).json({ error: 'Could not save your message', conversationId: activeConversationId })
+    return
+  }
+  try {
+    await client.query('BEGIN')
+    await client.query(
+      `INSERT INTO messages (conversation_id, sender_type, body)
+       VALUES ($1, 'employee', $2)`,
+      [activeConversationId, text],
+    )
+
+    // HR sees that an alert exists and why, never what the employee wrote.
+    if (result.action === 'escalate') {
+      await client.query(
+        `INSERT INTO alerts (employee_id, conversation_id, alert_type, severity, details)
+         VALUES ($1, $2, 'message_escalation', 'urgent', $3::jsonb)`,
+        [employeeId, activeConversationId, JSON.stringify({
+          category: result.safety.category,
+          reason: result.safety.reason,
+        })],
+      )
+    }
+    if (result.action === 'connect_human') {
+      await client.query(
+        `INSERT INTO alerts (employee_id, conversation_id, alert_type, severity, details)
+         VALUES ($1, $2, 'human_requested', 'high', '{}'::jsonb)`,
+        [employeeId, activeConversationId],
+      )
+    }
+
+    await client.query(
       `INSERT INTO messages (conversation_id, sender_type, body)
        VALUES ($1, 'assistant', $2)`,
-      [activeConversationId, agentReply],
+      [activeConversationId, replyText],
     )
-    await pool.query(
-      'UPDATE conversations SET updated_at = now() WHERE id = $1',
-      [activeConversationId],
+    await client.query(
+      'UPDATE conversations SET agent_pending = $2, updated_at = now() WHERE id = $1',
+      [activeConversationId, result.pending ?? null],
     )
+    await client.query('COMMIT')
   } catch {
-    response.status(500).json({ error: 'Could not save Joey’s response', conversationId: activeConversationId })
+    await client.query('ROLLBACK').catch(() => {})
+    response.status(500).json({ error: 'Could not save your message', conversationId: activeConversationId })
     return
+  } finally {
+    client.release()
   }
 
   response.json({
     conversationId: activeConversationId,
-    response: agentReply,
-    escalation: { flagged: false },
+    reply: replyText,
+    action: result.action,
   })
 })
 

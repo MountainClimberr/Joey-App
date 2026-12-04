@@ -20,7 +20,7 @@ const VIEWS = {
   insights: { label: 'Team Insights', roles: ['hr'], Component: Insights },
 }
 
-// Employees chat once they pick "Talk now → A bot" after an uncomfortable check-in. HR chat is not built yet.
+// Employees can always talk to Joey. HR chat is not built yet.
 function JoeyPanel({ user }) {
   const chat = useJoeyChat()
   if (user.role !== 'employee') return <JoeyAi name={user.name} role={user.role} />
@@ -30,8 +30,7 @@ function JoeyPanel({ user }) {
       role={user.role}
       messages={chat.messages}
       sending={chat.sending}
-      onSend={chat.open ? chat.send : undefined}
-      lockedHint="Check in to chat with Joey"
+      onSend={chat.send}
     />
   )
 }

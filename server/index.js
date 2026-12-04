@@ -232,21 +232,12 @@ app.post('/api/agent/messages', async (request, response) => {
       activeConversationId = rows[0].id
       pending = rows[0].agent_pending
     } else {
-      // A new chat starts from today's uncomfortable check-in.
-      const { rows: checkIns } = await pool.query(
-        `SELECT id FROM check_ins
-         WHERE employee_id = $1 AND checked_in_on = CURRENT_DATE AND mood = 'uncomfortable'`,
-        [employeeId],
-      )
-      if (!checkIns.length) {
-        response.status(409).json({ error: 'An uncomfortable check-in is required to start a conversation' })
-        return
-      }
+      // Employees can talk to Joey any time. Link today's check-in when there is one.
       const { rows } = await pool.query(
         `INSERT INTO conversations (employee_id, check_in_id, channel, status)
-         VALUES ($1, $2, 'bot', 'active')
+         VALUES ($1, (SELECT id FROM check_ins WHERE employee_id = $1 AND checked_in_on = CURRENT_DATE), 'bot', 'active')
          RETURNING id`,
-        [employeeId, checkIns[0].id],
+        [employeeId],
       )
       activeConversationId = rows[0].id
       pending = null
@@ -254,7 +245,7 @@ app.post('/api/agent/messages', async (request, response) => {
 
     const [{ rows: moodRows }, { rows: messageRows }] = await Promise.all([
       pool.query(
-        `SELECT mood FROM (
+        `SELECT mood, checked_in_on = CURRENT_DATE AS is_today FROM (
            SELECT mood, checked_in_on FROM check_ins
            WHERE employee_id = $1
            ORDER BY checked_in_on DESC LIMIT 5
@@ -274,6 +265,7 @@ app.post('/api/agent/messages', async (request, response) => {
     employee = {
       firstName: employees[0].display_name?.trim().split(/\s+/)[0] || 'there',
       recentMoods: moodRows.map((row) => row.mood),
+      todayMood: moodRows.find((row) => row.is_today)?.mood ?? null,
     }
     history = messageRows.map((row) => ({
       role: row.sender_type === 'assistant' ? 'assistant' : 'user',

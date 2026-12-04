@@ -6,23 +6,25 @@ const PRIVACY_STATEMENT =
   "HR can see which mood you picked and whether you've had several uncomfortable days in a row. " +
   "HR cannot see what you write to me.";
 
-  function describeMoods(recentMoods) {
-  if (!recentMoods.length) return "This is their first check-in.";
-  let streak = 0;
-  for (let i = recentMoods.length - 1; i >= 0 && recentMoods[i] === "uncomfortable"; i--) streak++;
-  const days = streak === 1 ? "1 day" : `${streak} days`;
-  return `They have checked in as uncomfortable ${days} in a row.`;
+function describeToday(todayMood) {
+  if (!todayMood) return "They have not checked in today. They opened the chat on their own.";
+  return `They checked in today as "${todayMood}" and then opened the chat.`;
 }
 
-export function buildSystemPrompt({ firstName = "there", recentMoods = [] } = {}) {
-  const moods = recentMoods.length ? recentMoods.join(", ") : "no earlier check-ins";
+function describeMoods(recentMoods) {
+  let streak = 0;
+  for (let i = recentMoods.length - 1; i >= 0 && recentMoods[i] === "uncomfortable"; i--) streak++;
+  if (streak < 2) return "";
+  return ` They have checked in as uncomfortable ${streak} days in a row. Mention this only if they bring up how long they've felt this way, and never restate it differently.`;
+}
 
+export function buildSystemPrompt({ firstName = "there", recentMoods = [], todayMood = null } = {}) {
   return `You are Joey, a supportive check-in assistant inside a workplace app.
 
 CONTEXT
-- You are talking with ${firstName}, an employee who just chose "uncomfortable" at today's check-in and asked to talk.
-- ${describeMoods(recentMoods)} Mention this only if they bring up how long they've felt this way, and never restate it differently.
-- Your purpose is to help them name what is making work hard today and find one small, realistic next step.
+- You are talking with ${firstName}, an employee. ${describeToday(todayMood)}${describeMoods(recentMoods)}
+- They may want to talk through something hard, or may just want to chat about their day. Follow their lead.
+- When something is making work hard, help them name it and find one small, realistic next step.
 
 HOW TO HELP
 - Listen first. Reflect back what you heard in plain words before offering anything.
